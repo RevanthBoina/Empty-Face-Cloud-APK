@@ -249,8 +249,8 @@ class TaskRepository {
       final values = <String, Object?>{
         'status': _statusToStorage(status),
         'updated_at': now,
-        if (providerTaskId != null) 'provider_task_id': providerTaskId,
-        if (errorSummary != null) 'error_summary': errorSummary,
+        'provider_task_id': ?providerTaskId,
+        'error_summary': ?errorSummary,
         if (status == LocalTaskStatus.submitted) 'submitted_at': now,
         if (status == LocalTaskStatus.running) 'started_at': now,
         if ({

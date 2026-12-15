@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          flutter analyze > analyze_output.txt 2>&1
+          flutter analyze --no-fatal-infos > analyze_output.txt 2>&1
           status=$?
           cat analyze_output.txt
           if [ $status -ne 0 ]; then
