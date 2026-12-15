@@ -15,9 +15,13 @@ class AppDatabase {
     final root = await getDatabasesPath();
     _database = await openDatabase(
       p.join(root, 'empty_face.db'),
-      version: 1,
+      version: 3,
       onConfigure: (db) async => db.execute('PRAGMA foreign_keys = ON'),
-      onCreate: (db, version) => _createV1(db),
+      onCreate: (db, version) async {
+        await _createV1(db);
+        await _createV2(db);
+        await _createV3(db);
+      },
       onUpgrade: (db, oldVersion, newVersion) =>
           _runMigrations(db, oldVersion, newVersion),
     );
@@ -28,6 +32,10 @@ class AppDatabase {
       switch (version) {
         case 1:
           await _createV1(db);
+        case 2:
+          await _createV2(db);
+        case 3:
+          await _createV3(db);
       }
     }
   }
@@ -106,6 +114,15 @@ class AppDatabase {
         )''');
     await batch.commit(noResult: true);
   }
+
+  Future<void> _createV2(Database db) async {
+    await db.execute('''CREATE UNIQUE INDEX one_active_provider
+      ON provider_configurations(is_active) WHERE is_active = 1''');
+  }
+
+  Future<void> _createV3(Database db) => db.execute(
+        "ALTER TABLE provider_configurations ADD COLUMN model_id TEXT NOT NULL DEFAULT ''",
+      );
 
   Future<void> close() async {
     await _database?.close();

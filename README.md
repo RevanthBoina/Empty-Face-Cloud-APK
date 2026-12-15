@@ -17,4 +17,14 @@ flutter analyze
 flutter build apk --debug
 ```
 
-Provider configuration, API calls, image/video generation, Kaggle jobs, and downloads are not connected yet. The first slice establishes app bootstrap, navigation, local data ownership, secure-secret boundary, and appearance preferences. It does not require Firebase or an EmptyFace backend.
+## Current implementation
+
+- Onboarding, drawer navigation, local conversation history, Library empty state, and persisted Light/Dark/System appearance.
+- SQLite migrations own conversations, messages, tasks, queue entries, Library metadata, and provider configuration metadata.
+- The task repository persists queued work against its original conversation, supports moving queued work to the front and removing it, and records lifecycle timestamps without claiming provider execution.
+- A verified OpenAI Chat Completions-compatible text endpoint can be configured from Profile. The base URL, model ID, and API key are tested before activation; the key is stored in encrypted platform storage.
+- Chat responses stream into the conversation and are persisted as they arrive, including partial output on failure.
+
+The endpoint must support `POST /chat/completions`, bearer API-key authentication, and server-sent event streaming. Enter the service's API base URL ending in `/v1` and its model ID. The verification request sends a synthetic prompt; ordinary chat sends the conversation context to that endpoint. Setup explains this before verification.
+
+Image/video generation, Kaggle connection, queue execution, full Library downloads, and other provider adapters are not connected yet. This foundation does not require Firebase or an EmptyFace backend.

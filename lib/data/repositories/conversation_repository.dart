@@ -31,6 +31,7 @@ class MessageRecord {
     required this.role,
     required this.content,
     required this.createdAt,
+    required this.completionState,
   });
 
   final String id;
@@ -38,6 +39,7 @@ class MessageRecord {
   final String role;
   final String content;
   final DateTime createdAt;
+  final String completionState;
 
   factory MessageRecord.fromRow(Map<String, Object?> row) => MessageRecord(
         id: row['id']! as String,
@@ -45,6 +47,7 @@ class MessageRecord {
         role: row['role']! as String,
         content: row['content']! as String,
         createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at']! as int),
+        completionState: row['completion_state']! as String,
       );
 }
 
@@ -118,7 +121,41 @@ class ConversationRepository {
       role: 'user',
       content: content,
       createdAt: now,
+      completionState: 'complete',
     );
+  }
+
+  Future<MessageRecord> createAssistantMessage(String conversationId) async {
+    final now = DateTime.now();
+    final row = {
+      'id': _newId(),
+      'conversation_id': conversationId,
+      'role': 'assistant',
+      'content': '',
+      'created_at': now.millisecondsSinceEpoch,
+      'completion_state': 'streaming',
+    };
+    await _db.insert('messages', row, conflictAlgorithm: ConflictAlgorithm.abort);
+    await _db.update('conversations', {'updated_at': now.millisecondsSinceEpoch},
+        where: 'id = ?', whereArgs: [conversationId]);
+    return MessageRecord.fromRow(row);
+  }
+
+  Future<MessageRecord> updateAssistantMessage({
+    required String messageId,
+    required String content,
+    required String completionState,
+  }) async {
+    final rows = await _db.query('messages',
+        where: 'id = ? AND role = ?', whereArgs: [messageId, 'assistant'], limit: 1);
+    if (rows.isEmpty) throw StateError('Assistant message no longer exists.');
+    await _db.update(
+      'messages',
+      {'content': content, 'completion_state': completionState},
+      where: 'id = ?',
+      whereArgs: [messageId],
+    );
+    return MessageRecord.fromRow({...rows.first, 'content': content, 'completion_state': completionState});
   }
 
   String _titleFrom(String prompt) {

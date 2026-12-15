@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../features/create/create_screen.dart';
 import '../features/onboarding/introduction_screen.dart';
 import 'bootstrap.dart';
-import 'settings/app_settings.dart';
 import 'theme/app_theme.dart';
 
 class EmptyFaceApp extends StatelessWidget {

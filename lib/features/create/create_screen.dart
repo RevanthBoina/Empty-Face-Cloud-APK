@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/bootstrap.dart';
 import '../../data/repositories/conversation_repository.dart';
 import '../library/library_screen.dart';
+import '../providers/chat_provider_adapter.dart';
+import '../providers/provider_configuration.dart';
+import '../providers/provider_setup_screen.dart';
 import '../profile/profile_screen.dart';
 
 enum CreateMode { chat, image, video }
@@ -20,7 +25,11 @@ class _CreateScreenState extends State<CreateScreen> {
   List<ConversationRecord> _conversations = [];
   List<MessageRecord> _messages = [];
   ConversationRecord? _active;
+  ProviderConfiguration? _activeProvider;
   CreateMode _mode = CreateMode.chat;
+  final TextEditingController _composerController = TextEditingController();
+  var _sending = false;
+  String? _sendError;
 
   @override
   void initState() {
@@ -37,6 +46,13 @@ class _CreateScreenState extends State<CreateScreen> {
       _active = _conversations.first;
     }
     _messages = await widget.dependencies.conversations.messages(_active!.id);
+    _activeProvider = await widget.dependencies.providerConfigurations.active();
+  }
+
+  @override
+  void dispose() {
+    _composerController.dispose();
+    super.dispose();
   }
 
   Future<void> _newConversation() async {
@@ -58,11 +74,103 @@ class _CreateScreenState extends State<CreateScreen> {
     ));
   }
 
-  void _showProfile() {
+  Future<void> _showProfile() async {
     Navigator.pop(context);
-    Navigator.push(context, MaterialPageRoute<void>(
-      builder: (_) => ProfileScreen(settings: widget.dependencies.settings),
+    await Navigator.push<void>(context, MaterialPageRoute<void>(
+      builder: (_) => ProfileScreen(
+        settings: widget.dependencies.settings,
+        providers: widget.dependencies.providerConfigurations,
+      ),
     ));
+    if (!mounted) return;
+    final provider = await widget.dependencies.providerConfigurations.active();
+    if (mounted) setState(() => _activeProvider = provider);
+  }
+
+  Future<void> _openProviderSetup() async {
+    await Navigator.push<bool>(context, MaterialPageRoute<bool>(
+      builder: (_) => ProviderSetupScreen(
+        providers: widget.dependencies.providerConfigurations,
+      ),
+    ));
+    if (!mounted) return;
+    final provider = await widget.dependencies.providerConfigurations.active();
+    if (mounted) setState(() => _activeProvider = provider);
+  }
+
+  void _updateMessage(MessageRecord message) {
+    if (!mounted) return;
+    if (_active?.id != message.conversationId) {
+      if (message.role == 'user') unawaited(_refreshConversations());
+      return;
+    }
+    setState(() {
+      final index = _messages.indexWhere((item) => item.id == message.id);
+      if (index == -1) {
+        _messages = [..._messages, message];
+      } else {
+        _messages = [..._messages]..[index] = message;
+      }
+    });
+    if (message.role == 'user' && _composerController.text.trim() == message.content) {
+      _composerController.clear();
+    }
+    if (message.role == 'user') unawaited(_refreshConversations());
+  }
+
+  Future<void> _refreshConversations() async {
+    final conversations = await widget.dependencies.conversations.list();
+    if (!mounted) return;
+    setState(() => _conversations = conversations);
+  }
+
+  Future<void> _submitPrompt() async {
+    final conversation = _active;
+    final prompt = _composerController.text.trim();
+    if (_sending || conversation == null || prompt.isEmpty || _activeProvider == null) return;
+    setState(() {
+      _sending = true;
+      _sendError = null;
+    });
+    try {
+      await widget.dependencies.chat.send(
+        conversationId: conversation.id,
+        prompt: prompt,
+        onMessageUpdate: _updateMessage,
+      );
+    } on ChatProviderException catch (error) {
+      if (mounted) setState(() => _sendError = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _sendError = 'The reply could not be completed. Your prompt and any partial reply are saved.');
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _retryResponse(String failedMessageId) async {
+    final conversation = _active;
+    if (_sending || conversation == null) return;
+    setState(() {
+      _sending = true;
+      _sendError = null;
+    });
+    try {
+      await widget.dependencies.chat.retry(
+        conversationId: conversation.id,
+        failedAssistantMessageId: failedMessageId,
+        onMessageUpdate: _updateMessage,
+      );
+    } on ChatProviderException catch (error) {
+      if (mounted) setState(() => _sendError = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _sendError = 'The reply could not be completed. Your prompt and any partial reply are saved.');
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   Future<void> _selectConversation(ConversationRecord conversation) async {
@@ -174,27 +282,39 @@ class _CreateScreenState extends State<CreateScreen> {
                 Text('Start with a prompt', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 8),
                 Text(
-                  'Your conversations are stored on this device. Provider setup is not available in this build.',
+                  _activeProvider == null
+                      ? 'Your conversations are stored on this device. Connect a chat provider to send prompts.'
+                      : 'Your conversations are stored on this device. Send a prompt to begin.',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
               ] else ...[
                 for (final message in _messages)
-                  Align(
-                    alignment: message.role == 'user'
-                        ? Alignment.centerRight
-                        : Alignment.centerLeft,
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 6),
-                      padding: const EdgeInsets.all(12),
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      decoration: BoxDecoration(
-                        color: message.role == 'user'
-                            ? theme.colorScheme.primaryContainer
-                            : theme.colorScheme.surface,
-                        borderRadius: BorderRadius.circular(16),
+                  _messageBubble(
+                    theme,
+                    message,
+                    onRetry: message.id == _messages.last.id &&
+                            message.role == 'assistant' &&
+                            message.completionState == 'failed'
+                        ? () => _retryResponse(message.id)
+                        : null,
+                  ),
+                if (_sendError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(_sendError!, style: TextStyle(color: theme.colorScheme.error)),
+                          TextButton.icon(
+                            onPressed: _openProviderSetup,
+                            icon: const Icon(Icons.settings_outlined),
+                            label: const Text('Provider settings'),
+                          ),
+                        ],
                       ),
-                      child: SelectableText(message.content),
                     ),
                   ),
               ],
@@ -212,6 +332,26 @@ class _CreateScreenState extends State<CreateScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (_activeProvider == null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton.icon(
+                    onPressed: _openProviderSetup,
+                    icon: const Icon(Icons.link),
+                    label: const Text('Connect a chat provider'),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '${_activeProvider!.displayName} · ${_activeProvider!.modelId}',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ),
               Wrap(
                 spacing: 8,
                 children: [
@@ -227,20 +367,74 @@ class _CreateScreenState extends State<CreateScreen> {
               ),
               const SizedBox(height: 8),
               TextField(
-                enabled: false,
+                controller: _composerController,
+                enabled: _activeProvider != null && !_sending && _mode == CreateMode.chat,
                 minLines: 1,
                 maxLines: 4,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _submitPrompt(),
                 decoration: InputDecoration(
-                  hintText: 'Provider setup is not available yet',
+                  hintText: _activeProvider == null
+                      ? 'Connect a provider to start chatting'
+                      : 'Message your model',
                   suffixIcon: IconButton(
-                    tooltip: 'Send prompt unavailable until a provider is connected',
-                    onPressed: null,
-                    icon: const Icon(Icons.arrow_upward),
+                    tooltip: _sending ? 'Waiting for response' : 'Send message',
+                    onPressed: _activeProvider == null || _sending || _composerController.text.trim().isEmpty
+                        ? null
+                        : _submitPrompt,
+                    icon: _sending
+                        ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.arrow_upward),
                   ),
                 ),
+                onChanged: (_) => setState(() {}),
               ),
             ],
           ),
         ),
       );
+
+  Widget _messageBubble(
+    ThemeData theme,
+    MessageRecord message, {
+    VoidCallback? onRetry,
+  }) {
+    final isUser = message.role == 'user';
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.all(12),
+        constraints: const BoxConstraints(maxWidth: 520),
+        decoration: BoxDecoration(
+          color: isUser ? theme.colorScheme.primaryContainer : theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: isUser ? null : Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message.content.isNotEmpty) SelectableText(message.content),
+            if (!isUser && message.completionState == 'streaming') ...[
+              if (message.content.isNotEmpty) const SizedBox(height: 6),
+              const Text('Generating response…'),
+            ],
+            if (!isUser && message.completionState == 'failed')
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Response incomplete', style: TextStyle(color: theme.colorScheme.error)),
+                  if (onRetry != null)
+                    TextButton.icon(
+                      onPressed: _sending ? null : onRetry,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry'),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
