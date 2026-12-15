@@ -39,11 +39,8 @@ jobs:
           status=$?
           cat analyze_output.txt
           if [ $status -ne 0 ]; then
-            while IFS= read -r line; do
-              if [ -n "$line" ]; then
-                echo "::error::$line"
-              fi
-            done < analyze_output.txt
+            msg=$(awk '!/^Analyzing /{printf "%s%%0A", $0}' analyze_output.txt)
+            echo "::error::${msg}"
           fi
           exit $status
 
@@ -56,11 +53,8 @@ jobs:
             status=$?
             cat test_output.txt
             if [ $status -ne 0 ]; then
-              while IFS= read -r line; do
-                if [ -n "$line" ]; then
-                  echo "::error::$line"
-                fi
-              done < test_output.txt
+              msg=$(awk '{printf "%s%%0A", $0}' test_output.txt)
+              echo "::error::${msg}"
             fi
             exit $status
           else
